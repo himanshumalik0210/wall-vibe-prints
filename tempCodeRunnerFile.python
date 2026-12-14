@@ -1,0 +1,155 @@
+def tokenize(text):
+	tokens = []
+	i = 0
+	while i < len(text):
+		ch = text[i]
+		if ch.isspace():
+			i += 1
+			continue
+		if ch == "-" and i + 1 < len(text) and text[i + 1] == ">":
+			tokens.append("->")
+			i += 2
+			continue
+		if ch in "()~&|":
+			tokens.append(ch)
+			i += 1
+			continue
+		if ch.isalpha():
+			start = i
+			i += 1
+			while i < len(text) and (text[i].isalnum() or text[i] == "_"):
+				i += 1
+			tokens.append(text[start:i])
+			continue
+		raise ValueError(f"Unexpected character: {ch!r}")
+	return tokens
+
+
+def parse_formula(text):
+	tokens = tokenize(text)
+	position = 0
+
+	def parse_primary():
+		nonlocal position
+		if position >= len(tokens):
+			raise ValueError("Unexpected end of formula")
+		token = tokens[position]
+		if token == "~":
+			position += 1
+			return ("not", parse_primary())
+		if token == "(":
+			position += 1
+			result = parse_implication()
+			if position >= len(tokens) or tokens[position] != ")":
+				raise ValueError("Missing closing parenthesis")
+			position += 1
+			return result
+		if token in ("&", "|", "->", ")"):
+			raise ValueError("Unexpected token: " + token)
+		position += 1
+		return token
+
+	def parse_and():
+		nonlocal position
+		result = parse_primary()
+		while position < len(tokens) and tokens[position] == "&":
+			position += 1
+			result = ("and", result, parse_primary())
+		return result
+
+	def parse_or():
+		nonlocal position
+		result = parse_and()
+		while position < len(tokens) and tokens[position] == "|":
+			position += 1
+			result = ("or", result, parse_and())
+		return result
+
+	def parse_implication():
+		nonlocal position
+		result = parse_or()
+		if position < len(tokens) and tokens[position] == "->":
+			position += 1
+			result = ("implies", result, parse_implication())
+		return result
+
+	formula = parse_implication()
+	if position != len(tokens):
+		raise ValueError("Unexpected token: " + tokens[position])
+	return formula
+
+
+def to_nnf(formula, negated=False):
+	if isinstance(formula, str):
+		return ("not", formula) if negated else formula
+
+	operator = formula[0]
+	if operator == "not":
+		return to_nnf(formula[1], not negated)
+	if operator == "implies":
+		formula = ("or", ("not", formula[1]), formula[2])
+		return to_nnf(formula, negated)
+
+	if negated:
+		operator = "or" if operator == "and" else "and"
+	return (operator, to_nnf(formula[1], negated), to_nnf(formula[2], negated))
+
+
+def to_cnf(formula):
+	formula = to_nnf(formula)
+
+	def make_clauses(node):
+		if isinstance(node, str):
+			return {frozenset([node])}
+		if node[0] == "not":
+			return {frozenset(["~" + node[1]])}
+
+		left = make_clauses(node[1])
+		right = make_clauses(node[2])
+		if node[0] == "and":
+			return left | right
+
+		combined = set()
+		for left_clause in left:
+			for right_clause in right:
+				combined.add(left_clause | right_clause)
+		return combined
+
+	return make_clauses(formula)
+
+
+def resolution_proves(facts, conclusion):
+	clauses = set()
+	for fact in facts:
+		clauses.update(to_cnf(parse_formula(fact)))
+
+	negated_conclusion = ("not", parse_formula(conclusion))
+	clauses.update(to_cnf(negated_conclusion))
+
+	while True:
+		new_clauses = set()
+		clause_list = list(clauses)
+
+		for first_index in range(len(clause_list)):
+			for second_index in range(first_index + 1, len(clause_list)):
+				first = clause_list[first_index]
+				second = clause_list[second_index]
+
+				for literal in first:
+					opposite = literal[1:] if literal.startswith("~") else "~" + literal
+					if opposite not in second:
+						continue
+
+					resolvent = (first - {literal}) | (second - {opposite})
+					is_tautology = any(
+						(item[1:] if item.startswith("~") else "~" + item) in resolvent
+						for item in resolvent
+					)
+					if not is_tautology:
+						if not resolvent:
+							return True
+						new_clauses.add(frozenset(resolvent))
+
+		if new_clauses.issubset(clauses):
+			return False
+		clauses.update(new_clauses)
